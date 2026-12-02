@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from .imposition import placement_record, trim_fits
+from .imposition import placement_record, sheet_role, trim_fits
 from .job import atomic_write
 from .proofs import fingerprint
 
@@ -23,11 +23,16 @@ def preflight(job):
         if job.approval_for(signature) is None:
             issues.append(Finding(signature.number, "Current layout needs a signed proof"))
         for sheet in signature.sheets:
+            stock = sheet.stock
             for side in ("front", "back"):
                 for placement in getattr(sheet, side):
-                    if not trim_fits(placement, signature.stock):
+                    if not trim_fits(placement, stock):
                         page = placement.slot.number
-                        issues.append(Finding(signature.number, f"Sheet {sheet.number} {side} {placement.panel}: page {page} trim exceeds the printable panel"))
+                        issues.append(Finding(
+                            signature.number,
+                            f"Sheet {sheet.number} {side} {placement.panel}: page {page} trim exceeds "
+                            f"the printable panel of {sheet_role(sheet.number)} stock {stock.name}",
+                        ))
     return tuple(issues)
 
 
@@ -66,8 +71,8 @@ def postscript(layout):
     lines = ["%!PS-Adobe-3.0", "%%Creator: FolioImpose", f"%%Pages: {sheet_count * 2}", "%%EndComments"]
     ordinal = 0
     for signature in layout:
-        stock = signature.stock
         for sheet in signature.sheets:
+            stock = sheet.stock
             for side in ("front", "back"):
                 ordinal += 1
                 points = 72 / 25.4
@@ -88,17 +93,18 @@ def manifest(job):
         approval = job.approval_for(signature)
         signatures.append({
             "number": signature.number, "first_logical_page": signature.first,
-            "stock": asdict(signature.stock),
+            "stocks": asdict(signature.stocks),
             "layout_sha256": fingerprint(signature), "signed_by": approval.signer,
             "sheets": [
                 {
-                    "number": sheet.number,
+                    "number": sheet.number, "role": sheet_role(sheet.number),
+                    "stock": asdict(sheet.stock),
                     **{side: [placement_record(p) for p in getattr(sheet, side)] for side in ("front", "back")},
                 }
                 for sheet in signature.sheets
             ],
         })
-    return {"format": 1, "job": job.name, "coordinates": "top-left millimetres", "signatures": signatures}
+    return {"format": 2, "job": job.name, "coordinates": "top-left millimetres", "signatures": signatures}
 
 
 def export_job(job, target):

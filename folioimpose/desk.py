@@ -6,7 +6,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from .imposition import Stock, trim_fits
+from .imposition import Stock, Stocks, sheet_role, trim_fits
 from .job import Job
 from .manuscript import Page
 from .output import export_job, preflight
@@ -150,30 +150,45 @@ class Workbench:
         dialog.transient(self.root)
         dialog.grab_set()
         values = {}
-        for i, (field, label, value) in enumerate((
-            ("name", "Stock name", self.job.stock.name),
-            ("width", "Width (mm)", self.job.stock.width),
-            ("height", "Height (mm)", self.job.stock.height),
-            ("margin", "Edge allowance (mm)", self.job.stock.margin),
-            ("turn", "Turnover", self.job.stock.turn),
-            ("capacity", "Pages per signature", self.job.capacity),
-        )):
-            ttk.Label(dialog, text=label, padding=(12, 6)).grid(row=i, column=0, sticky="w")
-            values[field] = tk.StringVar(value=value)
-            if field in ("turn", "capacity"):
-                options = ("long", "short") if field == "turn" else (4, 8, 12, 16)
-                widget = ttk.Combobox(dialog, textvariable=values[field], values=options, state="readonly")
-            else:
-                widget = ttk.Entry(dialog, textvariable=values[field])
-            widget.grid(row=i, column=1, padx=(0, 12), sticky="ew")
+        row = 0
+        for role, heading in (("cover", "Cover stock · outer sheet"), ("body", "Body stock · inner sheets")):
+            stock = getattr(self.job.stocks, role)
+            ttk.Label(dialog, text=heading, padding=(12, 8),
+                      font=("TkDefaultFont", 10, "bold")).grid(row=row, column=0, columnspan=2, sticky="w")
+            row += 1
+            for field, label, value in (
+                ("name", "Stock name", stock.name),
+                ("width", "Width (mm)", stock.width),
+                ("height", "Height (mm)", stock.height),
+                ("margin", "Edge allowance (mm)", stock.margin),
+                ("turn", "Turnover", stock.turn),
+            ):
+                ttk.Label(dialog, text=label, padding=(12, 6)).grid(row=row, column=0, sticky="w")
+                values[(role, field)] = tk.StringVar(value=value)
+                if field == "turn":
+                    widget = ttk.Combobox(dialog, textvariable=values[(role, field)],
+                                          values=("long", "short"), state="readonly")
+                else:
+                    widget = ttk.Entry(dialog, textvariable=values[(role, field)])
+                widget.grid(row=row, column=1, padx=(0, 12), sticky="ew")
+                row += 1
+        ttk.Label(dialog, text="Pages per signature", padding=(12, 6)).grid(row=row, column=0, sticky="w")
+        values["capacity"] = tk.StringVar(value=self.job.capacity)
+        ttk.Combobox(dialog, textvariable=values["capacity"], values=(4, 8, 12, 16),
+                     state="readonly").grid(row=row, column=1, padx=(0, 12), sticky="ew")
+        row += 1
 
         def apply():
             try:
-                stock = Stock.read({
-                    key: int(values[key].get()) if key in ("width", "height", "margin") else values[key].get()
-                    for key in ("name", "width", "height", "margin", "turn")
-                })
-                self.job.configure(stock, int(values["capacity"].get()))
+                stocks = Stocks(*(
+                    Stock.read({
+                        key: int(values[(role, key)].get()) if key in ("width", "height", "margin")
+                        else values[(role, key)].get()
+                        for key in ("name", "width", "height", "margin", "turn")
+                    })
+                    for role in ("cover", "body")
+                ))
+                self.job.configure(stocks, int(values["capacity"].get()))
             except ValueError as exc:
                 messagebox.showerror("Paper and fold", str(exc), parent=dialog)
                 return
@@ -181,7 +196,7 @@ class Workbench:
             dialog.destroy()
             self.refresh()
 
-        ttk.Button(dialog, text="Reimpose", command=apply).grid(row=len(values), column=1, padx=12, pady=12, sticky="e")
+        ttk.Button(dialog, text="Reimpose", command=apply).grid(row=row, column=1, padx=12, pady=12, sticky="e")
         dialog.bind("<Escape>", lambda _: dialog.destroy())
 
     def sign(self):
@@ -199,12 +214,14 @@ class Workbench:
         dialog = tk.Toplevel(self.root)
         dialog.title("Proof history")
         dialog.transient(self.root)
-        rows = tk.Listbox(dialog, width=72, height=min(len(self.job.history), 12), exportselection=False)
+        rows = tk.Listbox(dialog, width=88, height=min(len(self.job.history), 12), exportselection=False)
         rows.pack(fill="both", expand=True, padx=12, pady=12)
         history = tuple(reversed(self.job.history))
         for approval in history:
             layout = approval.signature
-            rows.insert("end", f"Signature {layout.number}  |  {approval.signer}  |  {layout.stock.name}  |  {approval.digest[:12]}")
+            stocks = layout.stocks
+            rows.insert("end", f"Signature {layout.number}  |  {approval.signer}  |  "
+                               f"cover {stocks.cover.name} · body {stocks.body.name}  |  {approval.digest[:12]}")
         rows.selection_set(0)
 
         def choose(_=None):
@@ -319,7 +336,8 @@ class Workbench:
         signature = self.current_signature()
         approval = self.archived or self.job.approval_for(signature)
         view = "Archived proof" if self.archived else "Signature"
-        self.caption.set(f"{view} {signature.number}   ·   {signature.stock.name}")
+        stocks = signature.stocks
+        self.caption.set(f"{view} {signature.number}   ·   cover {stocks.cover.name}   ·   body {stocks.body.name}")
         state = f"Signed by {approval.signer}   ·   {approval.digest[:12]}" if approval else "Proof required"
         self.status.set(f"{state}   ·   {signature.capacity} binding slots")
         if self.mode.get() == "Folded":
@@ -328,7 +346,9 @@ class Workbench:
             self.draw_sheet(signature)
 
     def draw_sheet(self, signature):
-        canvas, stock = self.canvas, signature.stock
+        canvas = self.canvas
+        sheet = signature.sheets[self.sheet.get() - 1]
+        stock = sheet.stock
         width, height = canvas.winfo_width(), canvas.winfo_height()
         scale = max(0.05, min((width - 44) / stock.width, (height - 62) / stock.height))
         x, y = (width - stock.width * scale) / 2, (height - stock.height * scale) / 2
@@ -339,10 +359,10 @@ class Workbench:
                                 outline="#89998e", dash=(4, 3))
         fold = (x + right) / 2
         canvas.create_line(fold, y, fold, bottom, fill=INK, dash=(3, 3))
-        sheet = signature.sheets[self.sheet.get() - 1]
         side = self.mode.get().lower()
         canvas.create_text(x, y - 12, anchor="w", fill=INK,
-                           text=f"Sheet {sheet.number}  ·  {side}  ·  {stock.width} × {stock.height} mm")
+                           text=f"Sheet {sheet.number}  ·  {side}  ·  {sheet_role(sheet.number)} stock "
+                                f"{stock.name}  ·  {stock.width} × {stock.height} mm")
         selected = self.pages.selection()
         for placement in getattr(sheet, side):
             slot, rect = placement.slot, placement.trim

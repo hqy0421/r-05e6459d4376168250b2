@@ -30,6 +30,29 @@ class Stock:
 
 
 @dataclass(frozen=True)
+class Stocks:
+    """Paper pair for one signature: cover stock wraps the body stock sheets."""
+
+    cover: Stock
+    body: Stock
+
+    @classmethod
+    def read(cls, record):
+        return cls(Stock.read(record["cover"]), Stock.read(record["body"]))
+
+    @classmethod
+    def uniform(cls, stock):
+        return cls(stock, stock)
+
+    def for_sheet(self, number):
+        return self.cover if number == 1 else self.body
+
+
+def sheet_role(number):
+    return "cover" if number == 1 else "body"
+
+
+@dataclass(frozen=True)
 class Rect:
     x: float
     y: float
@@ -55,6 +78,7 @@ class Placement:
 @dataclass(frozen=True)
 class Sheet:
     number: int
+    stock: Stock
     front: tuple[Placement, ...]
     back: tuple[Placement, ...]
 
@@ -64,17 +88,18 @@ class Signature:
     number: int
     first: int
     capacity: int
-    stock: Stock
+    stocks: Stocks
     slots: tuple[Slot, ...]
     sheets: tuple[Sheet, ...]
 
     def snapshot(self):
         return {
             "number": self.number, "first": self.first, "capacity": self.capacity,
-            "stock": asdict(self.stock),
+            "stocks": asdict(self.stocks),
             "pages": [slot.page.record() for slot in self.slots if slot.page is not None],
             "sheets": [
-                {"number": sheet.number, "front": [placement_record(p) for p in sheet.front],
+                {"number": sheet.number, "stock": asdict(sheet.stock),
+                 "front": [placement_record(p) for p in sheet.front],
                  "back": [placement_record(p) for p in sheet.back]}
                 for sheet in self.sheets
             ],
@@ -99,21 +124,22 @@ def validate_capacity(capacity):
     return capacity
 
 
-def plan(pages, stock, capacity):
+def plan(pages, stocks, capacity):
     validate_capacity(capacity)
     return tuple(
-        impose_signature(index // capacity + 1, index + 1, pages[index:index + capacity], stock, capacity)
+        impose_signature(index // capacity + 1, index + 1, pages[index:index + capacity], stocks, capacity)
         for index in range(0, len(pages), capacity)
     )
 
 
-def impose_signature(number, first, pages, stock, capacity):
+def impose_signature(number, first, pages, stocks, capacity):
     slots = tuple(
         Slot(index + 1, first + index, pages[index] if index < len(pages) else None)
         for index in range(capacity)
     )
     sheets = []
     for layer in range(capacity // 4):
+        stock = stocks.for_sheet(layer + 1)
         low, high = 2 * layer, capacity - 1 - 2 * layer
         front = build_side((slots[high], slots[low]), stock, rotation=0)
         back_slots = (slots[low + 1], slots[high - 1])
@@ -121,8 +147,8 @@ def impose_signature(number, first, pages, stock, capacity):
         if stock.turn == "short":
             back_slots = back_slots[::-1]
             rotation = 180
-        sheets.append(Sheet(layer + 1, front, build_side(back_slots, stock, rotation)))
-    return Signature(number, first, capacity, stock, slots, tuple(sheets))
+        sheets.append(Sheet(layer + 1, stock, front, build_side(back_slots, stock, rotation)))
+    return Signature(number, first, capacity, stocks, slots, tuple(sheets))
 
 
 def build_side(slots, stock, rotation):

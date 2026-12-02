@@ -1,5 +1,5 @@
 {
-  "format": 1,
+  "format": 2,
   "name": "Marsh Field Notes",
   "pages": [
     {
@@ -117,12 +117,21 @@
       "height": 200
     }
   ],
-  "stock": {
-    "name": "Mill 425",
-    "width": 425,
-    "height": 301,
-    "margin": 12,
-    "turn": "long"
+  "stocks": {
+    "cover": {
+      "name": "Cover Board",
+      "width": 450,
+      "height": 320,
+      "margin": 15,
+      "turn": "long"
+    },
+    "body": {
+      "name": "Mill 425",
+      "width": 425,
+      "height": 301,
+      "margin": 12,
+      "turn": "long"
+    }
   },
   "capacity": 8,
   "history": [],
